@@ -31,7 +31,7 @@ aside{overflow:auto;background:var(--panel);padding:16px}
 #leftPanel{border-right:1px solid var(--line)}
 #rightPanel{border-left:1px solid var(--line)}
 #maparea{position:relative;overflow:hidden;min-width:0}
-canvas{width:100%;height:100%;display:block;cursor:crosshair;background:#101219}
+#canvas{width:100%;height:100%;display:block;cursor:crosshair;background:#101219}
 label{display:block;color:#bac3d4;margin:12px 0 6px;font-weight:600}
 small,.muted{color:var(--muted)}
 textarea{width:100%;height:250px;font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
@@ -65,6 +65,7 @@ textarea{width:100%;height:250px;font:12px/1.45 ui-monospace,SFMono-Regular,Cons
 .legend-item{display:flex;align-items:center;gap:6px;font-size:12px;color:#d8deea}
 .legend-shape{display:inline-block;position:relative;width:14px;height:14px}
 .legend-circle::before{content:"";position:absolute;inset:2px;border-radius:999px;background:#f5f5f5}
+.legend-key{width:16px;height:16px}
 .legend-exit::before{content:"";position:absolute;left:2px;top:2px;width:10px;height:10px;background:#60a5fa;transform:rotate(45deg)}
 .legend-rect.red::before,.legend-rect.purple::before,.legend-rect.gold::before{content:"";position:absolute;left:1px;right:1px;top:3px;bottom:3px;border-radius:2px}
 .legend-rect.red::before{background:#f87171}
@@ -93,6 +94,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
       <select id="routes"></select>
       <div class="buttons">
         <button id="add">New route</button>
+      </div>
+      <label for="zoneLine">Line in this region</label>
+      <select id="zoneLine" style="width:100%"></select>
+      <div class="buttons">
+        <button id="newLine">New line</button>
         <button id="undo">Undo point</button>
         <button id="clear">Clear region</button>
       </div>
@@ -140,6 +146,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
     <div id="legend">
       <span class="legend-item"><span class="legend-shape legend-circle"></span> Ability</span>
       <span class="legend-item"><span class="legend-shape legend-exit"></span> Exit</span>
+      <span class="legend-item"><canvas class="legend-key" id="legendRedKey" width="32" height="32" aria-hidden="true"></canvas> Red key</span>
       <span class="legend-item"><span class="legend-shape legend-rect red"></span> Red door</span>
       <span class="legend-item"><span class="legend-shape legend-rect purple"></span> Soul door</span>
       <span class="legend-item"><span class="legend-shape legend-rect gold"></span> Golden / blocked door</span>
@@ -155,6 +162,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
       <div id="zoneAbilities" class="list"></div>
       <div class="section-title">Exits in this zone</div>
       <div id="zoneExits" class="list"></div>
+      <div class="section-title">Red keys in this zone</div>
+      <div id="zoneRedKeys" class="list"></div>
       <div class="section-title">Doors in this zone</div>
       <div id="zoneDoors" class="list"></div>
       <small>Yellow blocked-door markers are shown only when the source data explicitly includes a golden / blocked door entity. Most lever-controlled gates are not directly exposed in <code>world.js</code>.</small>
@@ -172,10 +181,12 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 const $ = id => document.getElementById(id);
 const c = $('canvas');
 const ctx = c.getContext('2d');
+const redKeyIcon = new Path2D('M8.1 6H15V9.5H13.5V8.6H12V11H10.3V8.6H8.2A3.8 3.8 0 1 1 8.1 6Z M6 7.4A1.4 1.4 0 1 0 3.2 7.4A1.4 1.4 0 1 0 6 7.4Z');
 
 const routeStorageKey = 'explosiovania-route-mapper';
 let data = { version: 1, routes: [newRoute('Fireball II practice', '#52e5a0')] };
 let idx = 0;
+let lineIndex = 0;
 let scale = 1;
 let ox = 0;
 let oy = 0;
@@ -210,7 +221,15 @@ const ABILITY_CATEGORY = {
 
 const region = () => WORLD.regions.find(r => r.id === $('region').value);
 const route = () => data.routes[idx];
-const routePoints = () => (route().segments[region().id] ??= []);
+const zoneLines = () => route().zoneLines?.[region().id] ?? [];
+const activeLine = () => zoneLines()[lineIndex - 1];
+const routePoints = () => activeLine()?.points ?? (route().segments[region().id] ??= []);
+const lineColorFields = ['color', 'colorMode', 'gradStart', 'gradMid', 'gradEnd'];
+const revisitPalettes = [
+  ['#38bdf8', '#818cf8', '#f472b6'],
+  ['#fbbf24', '#fb923c', '#e879f9'],
+  ['#2dd4bf', '#60a5fa', '#a78bfa']
+];
 
 for (const r of WORLD.regions) $('region').add(new Option(r.name, r.id));
 
@@ -228,7 +247,7 @@ function newRoute(name, color) {
 
 function saveRoutes(message = '') {
   try {
-    localStorage.setItem(routeStorageKey, JSON.stringify({ data, idx, regionId: region().id }));
+    localStorage.setItem(routeStorageKey, JSON.stringify({ data, idx, regionId: region().id, lineIndex }));
   } catch {
     message = [message, 'Autosave is unavailable. Export JSON to keep your route.'].filter(Boolean).join(' ');
   }
@@ -245,6 +264,9 @@ function restoreRoutes() {
       idx = snapshot.idx;
     }
     if (WORLD.regions.some(r => r.id === snapshot.regionId)) $('region').value = snapshot.regionId;
+    if (Number.isInteger(snapshot.lineIndex) && snapshot.lineIndex > 0 && snapshot.lineIndex <= zoneLines().length) {
+      lineIndex = snapshot.lineIndex;
+    }
   } catch {
     setStatus('Autosaved routes could not be restored.');
   }
@@ -253,24 +275,36 @@ function restoreRoutes() {
 // Older route files without a color mode use their original solid appearance.
 const appearanceDefaults = {colorMode:'solid',gradStart:'#22c55e',gradMid:'#eab308',gradEnd:'#ef4444',gradScope:'zone',arrowNumbers:false,separate:false,endpoints:false};
 function appearance(q) { return {...appearanceDefaults,...q}; }
+function revisitAppearance(q, { color, colorMode, gradStart, gradMid, gradEnd }) {
+  return { ...q, color, colorMode, gradStart, gradMid, gradEnd, gradScope: 'zone' };
+}
 function syncAppearance() {
-  const q=appearance(route());
+  const line = activeLine();
+  const q = line ? revisitAppearance(appearance(route()), line) : appearance(route());
+  $('color').value = q.color;
   for(const id of Object.keys(appearanceDefaults)) { const el=$(id); if(el.type==='checkbox') el.checked=q[id]; else el.value=q[id]; }
   const usesGradient = q.colorMode === 'gradient';
   $('solidColorControl').hidden = usesGradient;
   $('gradientControls').hidden = !usesGradient;
+  $('gradScope').disabled = Boolean(line);
+  $('clear').textContent = line ? 'Remove line' : 'Clear region';
   $('arrowNumbers').disabled=!q.arrows;
   $('gradPreview').style.background=`linear-gradient(90deg,${q.gradStart},${q.gradMid},${q.gradEnd})`;
+}
+function syncLineControls() {
+  const lines = zoneLines();
+  $('zoneLine').replaceChildren(new Option('Main line', 0), ...lines.map((_, i) => new Option(`Revisit ${i + 1}`, i + 1)));
+  $('zoneLine').value = lineIndex;
+  syncAppearance();
 }
 function sync() {
   $('routes').replaceChildren(...data.routes.map((r, i) => new Option(r.name, i)));
   $('routes').value = idx;
   const r = route();
   $('name').value = r.name;
-  $('color').value = r.color;
   $('width').value = r.width;
   $('arrows').checked = r.arrows;
-  syncAppearance();
+  syncLineControls();
   $('json').value = JSON.stringify(data, null, 2);
   refreshPanels();
   draw();
@@ -301,6 +335,7 @@ function fit() {
   scale = Math.max(0.01, Math.min((c.clientWidth - 40) / w, (c.clientHeight - 40) / h));
   ox = (c.clientWidth - w * scale) / 2;
   oy = (c.clientHeight - h * scale) / 2;
+  syncLineControls();
   refreshPanels();
   draw();
 }
@@ -338,7 +373,10 @@ function setFocusMarker(regionId, x, y, label = '') {
 function focusEntity(regionId, entity, opts = {}) {
   const changedRegion = $('region').value !== regionId;
   $('region').value = regionId;
-  if (changedRegion) fit();
+  if (changedRegion) {
+    lineIndex = 0;
+    fit();
+  }
   const r = region();
   const coords = entity.map || (opts.coords ?? null);
   const bounds = entity.room ? getRoomMapBounds(r, entity.room) : null;
@@ -395,6 +433,7 @@ function refreshZonePane() {
   $('zoneTitle').textContent = `Current zone · ${r.name}`;
   const abilities = r.entities.filter(e => e.cat === 'ability' && e.map);
   const exits = r.entities.filter(e => e.cat === 'exit' && e.map);
+  const redKeys = r.entities.filter(e => e.cat === 'red_eye' && e.map);
   const doors = r.entities.filter(e => DOOR_CATEGORIES.includes(e.cat) && e.map);
 
   const stats = [
@@ -431,6 +470,13 @@ function refreshZonePane() {
       () => focusEntity(r.id, { ...e, label: `Exit to ${stageLabel(e.to)}` })
     )),
     'No exits are marked in this zone.'
+  );
+
+  fillList(
+    $('zoneRedKeys'),
+    redKeys.map(e => makeNavButton('Red key', `Room ${e.room}`, 'door-red', 'Key',
+      () => focusEntity(r.id, { ...e, label: 'Red key' }))),
+    'No red keys are marked in this zone.'
   );
 
   fillList(
@@ -496,6 +542,19 @@ function drawMarkerCircle(x, y, radius, fill, stroke = '#101219') {
   ctx.lineWidth = Math.max(1 / scale, radius * 0.25);
   ctx.strokeStyle = stroke;
   ctx.stroke();
+}
+
+function drawRedKey(context, x, y, size) {
+  context.save();
+  context.translate(x - size / 2, y - size / 2);
+  context.scale(size / 16, size / 16);
+  context.lineWidth = 1;
+  context.lineJoin = 'round';
+  context.strokeStyle = '#101219';
+  context.fillStyle = '#ff6b6b';
+  context.stroke(redKeyIcon);
+  context.fill(redKeyIcon, 'evenodd');
+  context.restore();
 }
 
 function drawMarkerRect(x, y, w, h, fill, stroke = '#101219') {
@@ -566,6 +625,11 @@ function drawEntities(r) {
       drawEntityLabel('Red door', x, y, '#fecaca');
       continue;
     }
+    if (e.cat === 'red_eye') {
+      drawRedKey(ctx, x, y, 15 / scale);
+      drawEntityLabel('Red key', x, y, '#fecaca');
+      continue;
+    }
     if (e.cat === 'soul_door') {
       drawMarkerRect(x, y, 10 / scale, 6 / scale, '#c084fc');
       drawEntityLabel(`${e.required ?? '?'} soul${e.required === 1 ? '' : 's'}`, x, y, '#e9d5ff');
@@ -608,34 +672,42 @@ function routeSegments(pts,q) {
   return segs.map(s=>({...s,p:[s.a[0]-s.uy*s.offset,s.a[1]+s.ux*s.offset],q:[s.b[0]-s.uy*s.offset,s.b[1]+s.ux*s.offset]}));
 }
 function drawRoutes(r) {
-  for(const raw of data.routes) {
-    const q=appearance(raw),pts=(q.segments[r.id]||[]).map(([x,y])=>orientPoint(x,y,r.karta)); if(!pts.length)continue;
-    const segs=routeSegments(pts,q); let total=pathLength(pts), base=0;
-    if(q.gradScope==='run') { total=0; for(const [id,p] of Object.entries(q.segments)) { if(id===r.id)base=total; total+=pathLength(p); } }
-    total=total||1; let distance=base;
-    ctx.save(); ctx.lineWidth=q.width/scale; ctx.lineJoin='round'; ctx.lineCap='round';
-    for(const [i,s] of segs.entries()) {
-      s.t0=distance/total; distance+=s.len; s.t1=distance/total;
-      if(!s.len)continue;
-      const g=ctx.createLinearGradient(...s.p,...s.q); g.addColorStop(0,progressColor(q,s.t0)); g.addColorStop(1,progressColor(q,s.t1));
-      if(s.t0<.5&&s.t1>.5)g.addColorStop((.5-s.t0)/(s.t1-s.t0),progressColor(q,.5));
-      ctx.strokeStyle=g; ctx.beginPath();ctx.moveTo(...s.p);ctx.lineTo(...s.q);ctx.stroke();
-      if(i&&Math.hypot(s.p[0]-segs[i-1].q[0],s.p[1]-segs[i-1].q[1])>1e-6){ctx.strokeStyle=progressColor(q,s.t0);ctx.beginPath();ctx.moveTo(...segs[i-1].q);ctx.lineTo(...s.p);ctx.stroke();}
+  for (const raw of data.routes) {
+    const q = appearance(raw);
+    drawRouteLine(r, q, q.segments[r.id] ?? []);
+    for (const line of q.zoneLines?.[r.id] ?? []) {
+      drawRouteLine(r, revisitAppearance(q, line), line.points);
     }
-    for(const [i,s] of segs.entries()) {
-      if(!s.len)continue;
-      const col=progressColor(q,(s.t0+s.t1)/2),mx=(s.p[0]+s.q[0])/2,my=(s.p[1]+s.q[1])/2;
-      if(!q.separate)drawMarkerCircle(...s.p,3.8/scale,progressColor(q,s.t0),'#111827');
-      if(q.arrows&&s.len*scale>18){
-        const angle=Math.atan2(s.uy,s.ux),h=10/scale;
-        ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(mx+Math.cos(angle)*h,my+Math.sin(angle)*h);ctx.lineTo(mx+Math.cos(angle+2.55)*h,my+Math.sin(angle+2.55)*h);ctx.lineTo(mx+Math.cos(angle-2.55)*h,my+Math.sin(angle-2.55)*h);ctx.closePath();ctx.fill();
-        if(q.arrowNumbers){ctx.save();ctx.translate(mx-s.uy*13/scale,my+s.ux*13/scale);ctx.scale(1/scale,1/scale);ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const label=String(i+1),w=Math.max(16,ctx.measureText(label).width+8);ctx.fillStyle='#151821';ctx.strokeStyle=col;ctx.lineWidth=1;ctx.beginPath();ctx.roundRect(-w/2,-8,w,16,8);ctx.fill();ctx.stroke();ctx.fillStyle='#fff';ctx.fillText(label,0,0);ctx.restore();}
-      }
-    }
-    const last=segs.at(-1); if(!q.separate||!last)drawMarkerCircle(...pts.at(-1),3.8/scale,progressColor(q,distance/total),'#111827');
-    if(q.endpoints){for(const [p,label,t] of [[segs[0]?.p||pts[0],'Start',base/total],[last?.q||pts.at(-1),'Finish',distance/total]]){if(pts.length===1&&label==='Finish')continue;drawMarkerCircle(...p,6/scale,progressColor(q,t),'#fff');drawEntityLabel(label,...p,'#fff');}}
-    ctx.restore();
   }
+}
+function drawRouteLine(r, q, points) {
+  if (!points.length) return;
+  const pts = points.map(([x, y]) => orientPoint(x, y, r.karta));
+  const segs=routeSegments(pts,q); let total=pathLength(pts), base=0;
+  if(q.gradScope==='run') { total=0; for(const [id,p] of Object.entries(q.segments)) { if(id===r.id)base=total; total+=pathLength(p); } }
+  total=total||1; let distance=base;
+  ctx.save(); ctx.lineWidth=q.width/scale; ctx.lineJoin='round'; ctx.lineCap='round';
+  for(const [i,s] of segs.entries()) {
+    s.t0=distance/total; distance+=s.len; s.t1=distance/total;
+    if(!s.len)continue;
+    const g=ctx.createLinearGradient(...s.p,...s.q); g.addColorStop(0,progressColor(q,s.t0)); g.addColorStop(1,progressColor(q,s.t1));
+    if(s.t0<.5&&s.t1>.5)g.addColorStop((.5-s.t0)/(s.t1-s.t0),progressColor(q,.5));
+    ctx.strokeStyle=g; ctx.beginPath();ctx.moveTo(...s.p);ctx.lineTo(...s.q);ctx.stroke();
+    if(i&&Math.hypot(s.p[0]-segs[i-1].q[0],s.p[1]-segs[i-1].q[1])>1e-6){ctx.strokeStyle=progressColor(q,s.t0);ctx.beginPath();ctx.moveTo(...segs[i-1].q);ctx.lineTo(...s.p);ctx.stroke();}
+  }
+  for(const [i,s] of segs.entries()) {
+    if(!s.len)continue;
+    const col=progressColor(q,(s.t0+s.t1)/2),mx=(s.p[0]+s.q[0])/2,my=(s.p[1]+s.q[1])/2;
+    if(!q.separate)drawMarkerCircle(...s.p,3.8/scale,progressColor(q,s.t0),'#111827');
+    if(q.arrows&&s.len*scale>18){
+      const angle=Math.atan2(s.uy,s.ux),h=10/scale;
+      ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(mx+Math.cos(angle)*h,my+Math.sin(angle)*h);ctx.lineTo(mx+Math.cos(angle+2.55)*h,my+Math.sin(angle+2.55)*h);ctx.lineTo(mx+Math.cos(angle-2.55)*h,my+Math.sin(angle-2.55)*h);ctx.closePath();ctx.fill();
+      if(q.arrowNumbers){ctx.save();ctx.translate(mx-s.uy*13/scale,my+s.ux*13/scale);ctx.scale(1/scale,1/scale);ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';const label=String(i+1),w=Math.max(16,ctx.measureText(label).width+8);ctx.fillStyle='#151821';ctx.strokeStyle=col;ctx.lineWidth=1;ctx.beginPath();ctx.roundRect(-w/2,-8,w,16,8);ctx.fill();ctx.stroke();ctx.fillStyle='#fff';ctx.fillText(label,0,0);ctx.restore();}
+    }
+  }
+  const last=segs.at(-1); if(!q.separate||!last)drawMarkerCircle(...pts.at(-1),3.8/scale,progressColor(q,distance/total),'#111827');
+  if(q.endpoints){for(const [p,label,t] of [[segs[0]?.p||pts[0],'Start',base/total],[last?.q||pts.at(-1),'Finish',distance/total]]){if(pts.length===1&&label==='Finish')continue;drawMarkerCircle(...p,6/scale,progressColor(q,t),'#fff');drawEntityLabel(label,...p,'#fff');}}
+  ctx.restore();
 }
 
 function drawFocusMarker() {
@@ -718,6 +790,10 @@ function draw() {
   ctx.restore();
 }
 
+function validPoints(points) {
+  return Array.isArray(points) && points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
+}
+
 function validateRoutes(v) {
   if (v?.version !== 1 || !Array.isArray(v.routes) || !v.routes.length) throw new Error('Expected version 1 and at least one route.');
   for (const q of v.routes) {
@@ -726,11 +802,22 @@ function validateRoutes(v) {
     }
     for(const [id,def] of Object.entries(appearanceDefaults)) { if(q[id]===undefined)continue; const val=q[id]; if(typeof def==='boolean'?typeof val!=='boolean':id==='colorMode'?!['solid','gradient'].includes(val):id==='gradScope'?!['zone','run'].includes(val):!/^#[0-9a-f]{6}$/i.test(val))throw new Error('Invalid route appearance: '+id); }
     for (const [id, pts] of Object.entries(q.segments)) {
-      if (!WORLD.regions.some(r => r.id === id) || !Array.isArray(pts) || pts.some(p => !Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite))) {
+      if (!WORLD.regions.some(r => r.id === id) || !validPoints(pts)) {
         throw new Error('Invalid region or waypoint data.');
       }
     }
     if (Array.isArray(q.segments)) q.segments = {};
+    if (q.zoneLines === undefined) continue;
+    if (!q.zoneLines || typeof q.zoneLines !== 'object' || Array.isArray(q.zoneLines)) throw new Error('Invalid revisit lines.');
+    for (const [id, lines] of Object.entries(q.zoneLines)) {
+      if (!WORLD.regions.some(r => r.id === id) || !Array.isArray(lines)) throw new Error('Invalid region for revisit lines.');
+      for (const line of lines) {
+        if (!line || !validPoints(line.points) || !['solid', 'gradient'].includes(line.colorMode) ||
+            ![line.color, line.gradStart, line.gradMid, line.gradEnd].every(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color))) {
+          throw new Error('Invalid revisit line colors or waypoints.');
+        }
+      }
+    }
   }
   return v;
 }
@@ -739,6 +826,7 @@ function load(text) {
   try {
     data = validateRoutes(JSON.parse(text));
     idx = 0;
+    lineIndex = 0;
     sync();
     saveRoutes('JSON loaded.');
   } catch (err) {
@@ -749,12 +837,12 @@ function load(text) {
 function undoPoint() {
   const pts = routePoints();
   if (!pts.length) {
-    setStatus('Nothing to undo in this region.');
+    setStatus('Nothing to undo on this line.');
     return;
   }
   pts.pop();
   sync();
-  saveRoutes('Removed the last point from the current region.');
+  saveRoutes('Removed the last point from this line.');
 }
 
 c.oncontextmenu = e => e.preventDefault();
@@ -806,17 +894,41 @@ window.addEventListener('keydown', e => {
   }
 });
 
-$('region').onchange = () => { fit(); saveRoutes(); };
+$('region').onchange = () => { lineIndex = 0; fit(); saveRoutes(); };
 $('fit').onclick = fit;
-$('routes').onchange = () => { idx = +$('routes').value; sync(); saveRoutes(); };
+$('routes').onchange = () => { idx = +$('routes').value; lineIndex = 0; sync(); saveRoutes(); };
 $('add').onclick = () => {
   data.routes.push(newRoute('Route ' + (data.routes.length + 1), '#ffbd52'));
   idx = data.routes.length - 1;
+  lineIndex = 0;
   sync();
   saveRoutes('Created a new route.');
 };
+$('zoneLine').onchange = () => {
+  lineIndex = +$('zoneLine').value;
+  syncAppearance();
+  saveRoutes();
+};
+$('newLine').onclick = () => {
+  const linesByRegion = (route().zoneLines ??= {});
+  const lines = (linesByRegion[region().id] ??= []);
+  const [gradStart, gradMid, gradEnd] = revisitPalettes[lines.length % revisitPalettes.length];
+  lines.push({ points: [], color: gradStart, colorMode: 'gradient', gradStart, gradMid, gradEnd });
+  lineIndex = lines.length;
+  sync();
+  saveRoutes('Started a revisit line. Click the map to add its first point.');
+};
 $('undo').onclick = undoPoint;
 $('clear').onclick = () => {
+  if (activeLine()) {
+    if (!confirm('Remove this revisit line and its points?')) return;
+    zoneLines().splice(lineIndex - 1, 1);
+    if (!zoneLines().length) delete route().zoneLines[region().id];
+    lineIndex = 0;
+    sync();
+    saveRoutes('Removed the revisit line.');
+    return;
+  }
   if (confirm('Clear this route in the current region?')) {
     delete route().segments[region().id];
     sync();
@@ -825,7 +937,8 @@ $('clear').onclick = () => {
 };
 for (const id of ['name', 'color', 'width', 'arrows']) {
   $(id).onchange = () => {
-    route()[id] = id === 'width'
+    const target = id === 'color' ? activeLine() ?? route() : route();
+    target[id] = id === 'width'
       ? Math.max(1, Math.min(12, +$('width').value || 3))
       : id === 'arrows'
         ? $('arrows').checked
@@ -837,7 +950,8 @@ for (const id of ['name', 'color', 'width', 'arrows']) {
 for (const id of Object.keys(appearanceDefaults)) {
   const el = $(id);
   el.onchange = () => {
-    route()[id] = el.type === 'checkbox' ? el.checked : el.value;
+    const target = lineColorFields.includes(id) ? activeLine() ?? route() : route();
+    target[id] = el.type === 'checkbox' ? el.checked : el.value;
     sync();
     saveRoutes();
   };
@@ -857,6 +971,7 @@ $('export').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 
+drawRedKey($('legendRedKey').getContext('2d'), 16, 16, 32);
 new ResizeObserver(() => draw()).observe(c);
 restoreRoutes();
 sync();
