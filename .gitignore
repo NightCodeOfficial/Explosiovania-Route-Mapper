@@ -1,0 +1,7 @@
+# Local route exports and project metadata
+*.json
+
+# Local project and packaging files
+/.aiignore
+/.aimemory
+/Explosiovania-Route-Mapper-GitHub.zip
