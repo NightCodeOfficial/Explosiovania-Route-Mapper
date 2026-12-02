@@ -1,6 +1,6 @@
 # Explosiovania Route Mapper
 
-Plan and visualize Explosiovania speedrun routes on an interactive map. Draw routes across regions, find abilities, keys, save points, and exits, and share your routes as JSON.
+Plan and visualize Explosiovania speedrun routes on an interactive map. Draw routes across regions, find abilities, health and soul upgrades, keys, save points, and exits, and share your routes as JSON.
 
 ## Open the mapper
 
@@ -14,6 +14,8 @@ Download [Explosiovania_Route_Mapper.html](Explosiovania_Route_Mapper.html) and 
 4. Set the line width, color mode, and direction arrows in the route panel. New routes use **Progressive gradient**. You can apply the gradient to each zone or across the entire route.
 
 Choose **New line** to draw a separate pass when you revisit a region. Each revisit starts with its own gradient, which you can customize with the color controls. Use **Line in this region** to switch between passes. **Clear region** clears the main line for that region. **Remove line** removes the selected revisit line.
+
+Blue diamonds mark health and soul upgrade locations. Most upgrade positions are estimates from the source data.
 
 ## Add notes and edit the map
 
